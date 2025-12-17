@@ -1,0 +1,15 @@
+extrn   main@
+
+HIMEM   equ     0FC4Ah
+
+
+db "AB"															; ID for auto-executable ROM
+dw start														; Main program execution address.
+db 00,00,00,00,00,00 											; Unused
+
+start:
+ld hl,(HIMEM)
+ld sp,hl
+jp	main@
+ 
+end

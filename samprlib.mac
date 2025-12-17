@@ -1,0 +1,362 @@
+
+timi	  equ	0FD9Fh	; TIMI hook address	
+          
+
+; Public functions
+public rndnum@  ; Pseudo random numbers generator
+public msxver@  ; Get MSX version
+public nor800@  ; Disable R800 processor if present
+public nocurs@  ; Hide cursor
+public noclic@  ; Disable key click sound
+public nofnky@  ; Hide function keys
+public sndon@   ; Start music
+public sndoff@  ; Stop music
+
+
+
+; === Pseudo random numbers generator ===
+rndnum@:
+  ld b,0
+  ld a,r
+  ld b,a
+  ld a,r
+  nop
+  add a,b
+  ld b,a
+  ld a,r
+  add a,b
+  ld b,a
+  nop 
+  nop  
+  ld a,r
+  add a,b
+  ld b,a
+  nop
+  ld a,r
+  add a,b
+
+  ld hl,rndtbl
+  ld d,0
+  ld e,a
+  add hl,de
+  ld a,(hl)
+  ret
+
+; === Get MSX version ===  
+msxver@:
+  ld a,(0fcc1h)     
+  ld hl,002Dh       
+  call 000ch        
+  ei                
+  ret
+
+; === Hide cursor ===
+nocurs@:
+  di                      
+  xor a                
+  ld (0FCA9h),a
+  ret
+
+; === Disable R800 processor if present ===
+nor800@:
+  xor a
+  rst 00030h
+  db 00080h 
+  dw 00180h
+  ret
+
+; === Disable key click sound ===
+noclic@:
+  xor a
+  ld (0F3DBh), a
+  ret
+
+; === Hide function keys ===
+nofnky@:
+  rst 00030h
+  db 00080h 
+  dw 000CCh
+  ret
+
+; === Start music ===
+sndon@:
+
+  push af
+  ; Create TIMI hook 
+  di
+  ld hl,timi
+  ld de,hksave
+  ld bc,5
+  ldir
+  ld	a,000F7h					
+	ld	(timi),a				
+	call	getslt					 
+	ld	(timi+1),a			
+	ld	hl,intrpt			; New TIMI hook
+	ld	(timi+2),hl	
+  ei
+
+  pop af
+  ; Music to play selection
+  ld hl,song
+  cp 1
+  jr nz, sndon1
+  ld hl,gmsong
+sndon1:
+  ld (sngstr),hl
+  ld (sngnow),hl
+  xor a
+  ld (tcnt),a
+  ld (chnl),a
+
+  ; Tone A,B,C on
+  ld a,10111000b
+  ld e,7
+  call wrtpsg
+
+  ; ch a vol = 15
+  ld a,8
+  ld e,15
+  call wrtpsg
+
+  ; ch b vol = 15
+  ld a,9
+  ld e,15
+  call wrtpsg
+
+  ; ch c vol = 15
+  ld a,10
+  ld e,15
+  call wrtpsg
+  ret
+getslt: ; Get current slot
+	in	a,(000A8h)
+	rrca
+	rrca
+	and	3
+	ld	c,a							
+	ld	b,0
+	ld	hl,0FCC1h
+	add	hl,bc
+	ld	a,(hl)
+	and	00080h
+	or	c
+	ld	c,a
+	inc	hl
+	inc	hl
+	inc	hl
+	inc	hl
+	ld	a,(hl)
+	and	0000Ch
+	or	c
+	bit	7,a
+	ret	nz
+	and	00000011B
+	ret
+wrtpsg: ; Write PSG
+  rst 00030h
+  db 00080h 
+  dw 00093h
+  ret
+intrpt:	; New TIMI hook
+
+  push af
+  ld a,(tcnt)
+  or a
+  jr z,nextnt
+
+  dec a
+  ld (tcnt),a
+exit:
+ 	pop af
+hksave: ; Original hook
+	nop			
+	nop
+	nop
+	nop
+	ret
+  ret
+nextnt:    ; d =  [0000  msb]  msb for PSG frequency divider   0..15
+              ; e =  [   lsb   ]  for PSG frequency divider       0..255
+
+  ld hl,(sngnow)
+  ld a,(hl)       ; get Tempo
+  inc hl
+  ld e,(hl)       ; get data lsb
+  inc hl
+  ld d,(hl)       ; get data msb
+  inc hl          ; point to next address
+  ld (sngnow),hl  ; update pointer
+
+  or a            ; data (NZ)/command(Z) ?
+  jr z,cmd    ;
+
+  ld (tcnt),a     ; store new tick counter value
+  ld a,(chnl)  ; PSG channel
+  add a,a         ; 
+  
+  call wrtpsg     ; write lsb
+  inc a
+  ld e,d
+  call wrtpsg     ; write msb
+  pop af
+  ret
+cmd:      ; d =  [ccccrrrr]  cccc command 0..15  rrrr argument 0..15
+              ; e =  [dddddddd]  dddddddd data 0..255
+  ld a,000F0h   ;
+  and d       ; isolate command a = cccc0000
+  jr z,replay ; 0000 = replay
+
+  cp  010h    ; (1<<4)   ; 0001 = write psg value rrrr= register, dddddddd = data
+  jr z,cmdwr     ;        then leave
+
+  cp  020h    ; (2<<4)    ; 0010 = write psg value rrrr= register, dddddddd = data
+  jr z,cmdwrm ;        then interpret next command or note
+defcmd:
+replay:
+  ld hl,(sngstr) ; restart pointer
+  ld (sngnow),hl   ; to beginning of song
+  xor a            ; and prepare to get new command
+  ld (tcnt),a      ; on next interrupt
+  pop af
+  ret
+cmdwr:
+  ld a,000F0h    ; d = ccccrrrr e=dddddddd
+  and d        ; a = 0000rrrr
+  call wrtpsg  ; write PSG register with value
+  pop af
+  ret
+cmdwrm:
+  ld a,000F0h    ; d = ccccrrrr e=dddddddd
+  and d        ; a = 0000rrrr
+  call wrtpsg  ; write PSG register with value
+  jr nextnt ; allow more than one write to PSG
+               ; on the same frame time
+
+; === Stop music ===
+sndoff@:
+	ld hl, hksave
+	ld de,timi
+	ld bc,5
+	di
+	ldir
+	ei  
+  rst 00030h
+  db 00080h 
+  dw 00090h
+	ret
+
+rndtbl:  
+  db 2,3,4,5,5,7,5,8,1,7,1,4,7,3,4,5,8,1,9,5 ;20
+  db 1,4,2,5,7,1,3,9,2,0,1,8,3,6,3,9,4,3,7,4 ;40
+  db 8,9,0,1,7,3,6,2,9,3,7,4,6,3,8,4,8,4,8,4 ;60
+  db 6,3,8,4,6,8,9,0,1,3,4,6,7,4,3,2,2,4,6,2 ;80
+  db 2,3,4,5,5,7,5,8,1,7,1,4,7,3,4,5,8,1,9,5 ;100
+  db 1,4,2,5,7,1,3,9,2,0,1,8,3,6,3,9,4,3,7,4 ;120
+  db 8,9,0,1,7,3,6,2,9,3,7,4,6,3,8,4,8,4,8,4 ;140
+  db 6,3,8,4,6,8,9,0,1,3,4,6,7,4,3,2,2,4,6,2 ;160
+  db 2,3,4,5,5,7,5,8,1,0,1,4,7,3,4,5,8,1,9,5 ;180
+  db 1,4,2,5,7,1,3,9,2,0,1,8,3,6,3,9,4,3,7,4 ;200
+  db 8,9,0,1,7,3,6,2,9,3,7,4,6,3,8,4,8,4,8,4 ;220
+  db 6,3,8,4,6,8,9,0,1,3,4,2,7,4,3,2,2,4,6,2 ;240
+  db 6,3,8,4,6,8,3,4,1,3,4,6,7,4,3,2,2,4,6,2 ;260 
+
+gmsong:
+db 18,113,0 ;
+db 18,75,0 ;
+db 18,56,0 ;
+db 36,47,0 ;
+db 18,56,0 ;
+db 18,75,0 ;
+db 18,71,0 ;
+db 18,142,0 ;
+db 18,113,0 ;
+db 18,95,0 ;
+db 18,71,0 ;
+db 18,127,0 ;
+db 18,84,0 ;
+db 18,63,0 ;
+db 18,56,0 ;
+db 18,113,0 ;
+db 18,75,0 ;
+db 18,56,0 ;
+db 36,47,0 ;
+db 18,56,0 ;
+db 18,75,0 ;
+db 18,71,0 ;
+db 18,142,0 ;
+db 18,113,0 ;
+db 18,95,0 ;
+db 18,71,0 ;
+db 18,127,0 ;
+db 18,84,0 ;
+db 18,63,0 ;
+db 18,56,0 ;
+db 18,113,0 ;
+db 18,75,0 ;
+db 18,56,0 ;
+db 36,47,0 ;
+db 18,56,0 ;
+db 18,75,0 ;
+db 18,71,0 ;
+db 18,142,0 ;
+db 18,113,0 ;
+db 18,95,0 ;
+db 18,71,0 ;
+db 18,127,0 ;
+db 18,84,0 ;
+db 18,63,0 ;
+db 0,0,0 ; repeat song
+
+song:
+db 12,190,0 ;
+db 12,179,0 ;
+db 12,169,0 ;
+db 25,106,0 ;
+db 12,169,0 ;
+db 25,106,0 ;
+db 12,169,0 ;
+db 77,106,0 ;
+db 12,106,0 ;
+db 12,95,0 ;
+db 12,89,0 ;
+db 12,84,0 ;
+db 12,106,0 ;
+db 12,95,0 ;
+db 25,84,0 ;
+db 12,113,0 ;
+db 25,95,0 ;
+db 51,106,0 ;
+db 25,0,0 ;  pause
+db 12,190,0 ;
+db 12,179,0 ;
+db 12,169,0 ;
+db 25,106,0 ;
+db 12,169,0 ;
+db 25,106,0 ;
+db 12,169,0 ;
+db 77,106,0 ;
+db 12,0,0 ;  pause
+db 12,127,0 ;
+db 12,142,0 ;
+db 12,151,0 ;
+db 12,127,0 ;
+db 12,106,0 ;
+db 25,84,0 ;
+db 12,95,0 ;
+db 12,106,0 ;
+db 12,127,0 ;
+db 51,95,0 ;
+db 0,0,0 ; repeat song
+
+; Variables
+sngstr: 
+  dw 0  ; song start address  (reset value for sngnow)
+sngnow:   
+  dw 0  ; pointer to present song playing
+tcnt:     
+  db 0  ; tick counter
+chnl:  
+  db 0  ; current PSG channel
+
+  end
